@@ -36,12 +36,12 @@ rusty_esp_dsp-esp = { workspace = true, optional = true }
 embedded-hal = "1.0"
 # The house JPEG codec with no default features (no `std`, no SIMD): the
 # portable scalar build is the chip build.
-rusty_jpeg = { version = "0.4", default-features = false, optional = true }
+rusty_jpeg = { version = "0.4.12", default-features = false, optional = true }
 
 [dev-dependencies]
 # Host oracle for the JPEG probe: real baseline and progressive JPEGs of known
 # geometry, encoded by the house encoder.
-rusty_jpeg = { version = "0.4", default-features = false, features = ["std"] }
+rusty_jpeg = { version = "0.4.12", default-features = false, features = ["std"] }
 
 [lints]
 workspace = true
