@@ -120,23 +120,13 @@ impl ImageSource for TestPattern {
             let marker_y = (self.sequence % h) as usize;
             let buf = &mut out[..row * h as usize];
 
-            // White is all ones in every format this source has, so the
-            // marker row is a fill.
-            buf[marker_y * row..(marker_y + 1) * row].fill(0xFF);
-
-            // One bars row, built where a bars row belongs, then copied. The
+            // One bars row, then copied over the frame, the finished part
+            // doubling each time: a dozen block copies, not one per row. The
             // bar index is `floor(x * 7 / w)`, so bar `b` starts at
             // `ceil(b * w / 7)`: seven solid runs, each with its colour
             // encoded once.
-            let bars_at = if marker_y != 0 {
-                0
-            } else if h > 1 {
-                1
-            } else {
-                usize::MAX
-            };
-            if bars_at != usize::MAX {
-                let mut rest = &mut buf[bars_at * row..(bars_at + 1) * row];
+            {
+                let mut rest = &mut buf[..row];
                 let mut from = 0;
                 for (b, &colour) in (1..).zip(&Self::BARS) {
                     // ceil(b * w / 7), without the product overflowing
@@ -152,12 +142,18 @@ impl ImageSource for TestPattern {
                         _ => fill_run(run, p),
                     }
                 }
-                for y in 0..h as usize {
-                    if y != marker_y && y != bars_at {
-                        buf.copy_within(bars_at * row..(bars_at + 1) * row, y * row);
-                    }
-                }
             }
+            let mut done = row;
+            while done < buf.len() {
+                let (from, to) = buf.split_at_mut(done);
+                let n = done.min(to.len());
+                to[..n].copy_from_slice(&from[..n]);
+                done += n;
+            }
+
+            // White is all ones in every format this source has, so the
+            // marker row is a fill, over the bars that were there.
+            buf[marker_y * row..(marker_y + 1) * row].fill(0xFF);
         }
         let frame = Frame::packed(self.geometry, self.timestamp, self.sequence, &out[..needed])?;
         self.sequence = self.sequence.wrapping_add(1);
