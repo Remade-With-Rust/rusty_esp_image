@@ -219,8 +219,11 @@ impl Cutter {
                 counts.skipped += 1;
                 if self.prev_ff && b == 0xD8 {
                     self.in_frame = true;
-                    out[0] = 0xFF;
-                    out[1] = 0xD8;
+                    // a slot without room for the marker is found full on the
+                    // next byte, as any slot the picture does not fit is
+                    if let Some(soi) = out.get_mut(..2) {
+                        soi.copy_from_slice(&[0xFF, 0xD8]);
+                    }
                     self.len = 2;
                     self.prev_ff = false;
                     self.walk = Walk::Header(2);
@@ -320,8 +323,9 @@ pub fn reference(
             counts.skipped += 1;
             if c.prev_ff && b == 0xD8 {
                 c.in_frame = true;
-                out[0] = 0xFF;
-                out[1] = 0xD8;
+                if let Some(soi) = out.get_mut(..2) {
+                    soi.copy_from_slice(&[0xFF, 0xD8]);
+                }
                 c.len = 2;
                 c.prev_ff = false;
             } else {
@@ -499,6 +503,29 @@ mod tests {
             let a = run(reference, &s, slot, &mut Lcg(pieces | 1));
             let b = run(feed, &s, slot, &mut Lcg(pieces | 1));
             assert_eq!(a, b, "seed {seed}");
+        }
+    }
+
+    /// A slot that cannot hold even the start-of-image is a slot too small
+    /// for the picture, not a panic.
+    #[test]
+    fn a_slot_under_two_bytes_counts_the_picture_too_small() {
+        let mut r = Lcg(9);
+        let mut s = picture(&mut r, 40, false);
+        let second = picture(&mut r, 60, true);
+        s.extend_from_slice(&second);
+        for slot in 0..2 {
+            for f in [reference as FeedFn, feed] {
+                let mut c = Cutter::new();
+                let mut k = CutCounts::default();
+                let mut out = vec![0u8; slot];
+                assert_eq!(f(&mut c, &s, &mut out, &mut k), (s.len(), None));
+                assert!(k.too_small >= 2 && c.is_empty());
+                // the next grab brings a real slot
+                let mut out = vec![0u8; 1024];
+                let (used, done) = f(&mut c, &second, &mut out, &mut k);
+                assert_eq!((used, done), (second.len(), Some(second.len())));
+            }
         }
     }
 
