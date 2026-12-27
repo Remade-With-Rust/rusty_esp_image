@@ -32,7 +32,17 @@ pub(crate) fn find_ff(b: &[u8]) -> usize {
         }
         i += 1;
     }
-    let words = as_i32(&b[head..head + ((b.len() - head) & !3)]).unwrap_or(&[]);
+    let mut words = as_i32(&b[head..head + ((b.len() - head) & !3)]).unwrap_or(&[]);
+    // what this mostly looks through is the padding between two pictures,
+    // which is zeros: no top bit in sixteen bytes, no `FF` among them. A
+    // picture's own bytes fail this at once and get the exact test
+    while let [a, b, c, d, rest @ ..] = words {
+        if (a | b | c | d) as u32 & 0x8080_8080 != 0 {
+            break;
+        }
+        i += 16;
+        words = rest;
+    }
     for pair in words.chunks_exact(2) {
         if has_ff(pair[0]) | has_ff(pair[1]) != 0 {
             break;
