@@ -6,7 +6,7 @@
 //! is gets found by the last few steps. The aligned view comes from
 //! `rusty_esp_core::pcm`, so there is no `unsafe` here.
 
-use rusty_esp_core::pcm::as_i32;
+use rusty_esp_core::pcm::{as_i32, as_i32_mut};
 
 /// Non-zero exactly when one of `w`'s four bytes is `FF`: the zero-byte test
 /// on `!w`, with `!!w` written as `w`.
@@ -43,6 +43,49 @@ pub(crate) fn find_ff(b: &[u8]) -> usize {
         .iter()
         .position(|&x| x == 0xFF)
         .map_or(b.len(), |k| i + k)
+}
+
+/// Copy `src` into `dst` up to its first `FF` (not copied) or the shorter
+/// length; the bytes copied. `dst` past them is untouched.
+///
+/// A camera's pictures start on a block boundary of the DMA ring and on the
+/// first byte of the caller's slot, so the two sides share their alignment:
+/// the words the scan has just loaded are stored as they are, and the run is
+/// read once instead of once to find its end and once more to copy it.
+pub(crate) fn copy_until_ff(src: &[u8], dst: &mut [u8]) -> usize {
+    let m = src.len().min(dst.len());
+    let (src, dst) = (&src[..m], &mut dst[..m]);
+    let head = head_len(src);
+    let end = head + ((m - head) & !3);
+    let (Some(s), Some(d)) = (as_i32(&src[head..end]), as_i32_mut(&mut dst[head..end])) else {
+        let k = find_ff(src);
+        dst[..k].copy_from_slice(&src[..k]);
+        return k;
+    };
+    // the words first, so that a run shorter than the head costs no more
+    // than the byte loop below
+    let mut i = 0;
+    if !src[..head].contains(&0xFF) {
+        i = head;
+        for (s, d) in s.chunks_exact(2).zip(d.chunks_exact_mut(2)) {
+            let (a, b) = (s[0], s[1]);
+            if has_ff(a) | has_ff(b) != 0 {
+                break;
+            }
+            d[0] = a;
+            d[1] = b;
+            i += 8;
+        }
+        dst[..head].copy_from_slice(&src[..head]);
+    }
+    for (d, &s) in dst[i..].iter_mut().zip(&src[i..]) {
+        if s == 0xFF {
+            break;
+        }
+        *d = s;
+        i += 1;
+    }
+    i
 }
 
 #[cfg(test)]
@@ -87,6 +130,33 @@ mod tests {
             let b = &buf[from..to];
             let want = b.iter().position(|&x| x == 0xFF).unwrap_or(b.len());
             assert_eq!(find_ff(b), want);
+        }
+    }
+
+    #[test]
+    fn the_copy_stops_where_the_scan_does_and_writes_nothing_past_it() {
+        let mut s = 7u32;
+        let mut src = vec![0u8; 120];
+        for round in 0..20_000usize {
+            for b in &mut src {
+                s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                *b = if (s >> 16) & 0x3F == 0 {
+                    0xFF
+                } else {
+                    (s >> 24) as u8 & 0xFE
+                };
+            }
+            // every pair of alignments, and either side the shorter one
+            let (sa, da) = (round % 4, round / 4 % 4);
+            let (sl, dl) = (round % 97, round / 7 % 97);
+            let mut dst = [0xA5u8; 120];
+            let from = &src[sa..sa + sl];
+            let k = copy_until_ff(from, &mut dst[da..da + dl]);
+            let m = sl.min(dl);
+            let want = from[..m].iter().position(|&x| x == 0xFF).unwrap_or(m);
+            assert_eq!(k, want);
+            assert_eq!(dst[da..da + k], from[..k]);
+            assert!(dst[..da].iter().chain(&dst[da + k..]).all(|&b| b == 0xA5));
         }
     }
 }

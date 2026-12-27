@@ -18,12 +18,14 @@
 //! random pieces.
 
 use crate::jpeg::find_first_eoi;
+#[cfg(not(all(feature = "pie-s3", target_arch = "xtensa")))]
+use crate::scan::copy_until_ff;
 use crate::scan::find_ff;
 
 /// Copy `src` into `dst` up to its first `FF` (not copied) or the shorter
 /// length; the bytes copied. On an ESP32-S3 with `pie-s3` this is one pass
 /// on the vector unit, `rusty_esp_dsp-esp`'s `copy_until_ff` (round 2, R6);
-/// elsewhere the scan and the block copy W6 made it.
+/// elsewhere the same in one pass over aligned words.
 fn copy_run(src: &[u8], dst: &mut [u8]) -> usize {
     #[cfg(all(feature = "pie-s3", target_arch = "xtensa"))]
     {
@@ -31,10 +33,7 @@ fn copy_run(src: &[u8], dst: &mut [u8]) -> usize {
     }
     #[cfg(not(all(feature = "pie-s3", target_arch = "xtensa")))]
     {
-        let m = src.len().min(dst.len());
-        let k = find_ff(&src[..m]);
-        dst[..k].copy_from_slice(&src[..k]);
-        k
+        copy_until_ff(src, dst)
     }
 }
 
