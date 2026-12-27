@@ -232,6 +232,24 @@ impl Cutter {
                     i = j;
                     // the walk over the run, which holds no `FF` (W13)
                     self.walk.advance(&out[..self.len], (from, self.len));
+                }
+                // the run stopped at an `FF`: with the byte after it here too
+                // and neither an end of image nor another `FF`, the pair is
+                // copied and nothing else happens to it -- what the two trips
+                // below would do, and what nearly every `FF` of a picture is
+                // (a stuffed `FF 00`)
+                if let (Some(&[0xFF, b]), Some(pair)) =
+                    (input.get(i..i + 2), out.get_mut(self.len..self.len + 2))
+                {
+                    if b != 0xD9 && b != 0xFF {
+                        pair[0] = 0xFF;
+                        pair[1] = b;
+                        self.len += 2;
+                        i += 2;
+                        continue;
+                    }
+                }
+                if k > 0 {
                     continue;
                 }
             }
