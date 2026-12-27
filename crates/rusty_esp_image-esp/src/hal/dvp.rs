@@ -209,7 +209,8 @@ impl<'d> DvpCamera<'d> {
     /// with a stopped ring. So the stall is noticed here too, and the
     /// stream restarted and counted, as `grab` does.
     pub fn available_bytes(&mut self) -> usize {
-        if self.start().is_err() {
+        // running is what every poll but one finds
+        if self.running.is_none() && self.start().is_err() {
             return 0;
         }
         let available = self.running.as_mut().map_or(0, |t| t.available_bytes());
