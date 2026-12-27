@@ -240,9 +240,9 @@ pub(crate) fn skip_no_ff(bytes: &[u8], mut i: usize) -> usize {
 pub mod encode {
     use rusty_esp_core::error::{Error, Result};
     use rusty_esp_core::frame::{Frame, Geometry, PixelFormat, Planes};
-    use rusty_jpeg::encode::{ColorType, Encoder, EncodingError, SliceWriter, YuyvImage};
+    use rusty_jpeg::encode::{Encoder, EncodingError, SliceWriter, YuyvImage};
 
-    use crate::coded_rows::GrayRows;
+    use crate::coded_rows::{GrayRows, RgbRows};
 
     /// A buffer this large always holds the JPEG of a `geometry` frame at
     /// any quality: three bytes per pixel (a baseline JPEG of noise at
@@ -286,13 +286,25 @@ pub mod encode {
                 Encoder::new(&mut writer, quality).encode_image(image)
             }
             PixelFormat::Rgb888 => {
-                Encoder::new(&mut writer, quality).encode(data, w, h, ColorType::Rgb)
+                Encoder::new(&mut writer, quality).encode_image(RgbRows::<3, 0> {
+                    data,
+                    width: w,
+                    height: h,
+                })
             }
             PixelFormat::Bgr888 => {
-                Encoder::new(&mut writer, quality).encode(data, w, h, ColorType::Bgr)
+                Encoder::new(&mut writer, quality).encode_image(RgbRows::<3, 2> {
+                    data,
+                    width: w,
+                    height: h,
+                })
             }
             PixelFormat::Rgba8888 => {
-                Encoder::new(&mut writer, quality).encode(data, w, h, ColorType::Rgba)
+                Encoder::new(&mut writer, quality).encode_image(RgbRows::<4, 0> {
+                    data,
+                    width: w,
+                    height: h,
+                })
             }
             PixelFormat::Gray8 => Encoder::new(&mut writer, quality).encode_image(GrayRows {
                 data,
