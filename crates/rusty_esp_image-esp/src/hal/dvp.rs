@@ -245,7 +245,7 @@ impl ImageSource for DvpCamera<'_> {
         self.start()?;
         let timeout_ms = self.timeout_ms;
         let started = Instant::now();
-        let mut quiet_since = Instant::now();
+        let mut quiet_since = started;
         let mut restarted = false;
         let mut cutter = Cutter::new();
         loop {
@@ -289,7 +289,7 @@ impl ImageSource for DvpCamera<'_> {
                 self.last_span = n;
                 let seq = self.sequence;
                 self.sequence = self.sequence.wrapping_add(1);
-                let micros = Micros(Instant::now().duration_since_epoch().as_micros());
+                let micros = Micros(self.quiet_since.duration_since_epoch().as_micros());
                 return Frame::packed(self.geometry, micros, seq, &out[..n]);
             }
         }
