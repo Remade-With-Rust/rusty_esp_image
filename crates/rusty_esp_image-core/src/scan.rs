@@ -57,27 +57,34 @@ pub(crate) fn copy_until_ff(src: &[u8], dst: &mut [u8]) -> usize {
     let (src, dst) = (&src[..m], &mut dst[..m]);
     let head = head_len(src);
     let end = head + ((m - head) & !3);
+    // up to the word boundary: three bytes at most, not worth a block copy
+    for (i, (d, &s)) in dst[..head].iter_mut().zip(&src[..head]).enumerate() {
+        if s == 0xFF {
+            return i;
+        }
+        *d = s;
+    }
     let (Some(s), Some(d)) = (as_i32(&src[head..end]), as_i32_mut(&mut dst[head..end])) else {
         let k = find_ff(src);
         dst[..k].copy_from_slice(&src[..k]);
         return k;
     };
-    // the words first, so that a run shorter than the head costs no more
-    // than the byte loop below
     let mut i = 0;
-    if !src[..head].contains(&0xFF) {
-        i = head;
-        for (s, d) in s.chunks_exact(2).zip(d.chunks_exact_mut(2)) {
-            let (a, b) = (s[0], s[1]);
-            if has_ff(a) | has_ff(b) != 0 {
-                break;
+    for (s, d) in s.chunks_exact(2).zip(d.chunks_exact_mut(2)) {
+        let (a, b) = (s[0], s[1]);
+        if has_ff(a) | has_ff(b) != 0 {
+            // at most three bytes are left to the loop below
+            if has_ff(a) == 0 {
+                d[0] = a;
+                i += 4;
             }
-            d[0] = a;
-            d[1] = b;
-            i += 8;
+            break;
         }
-        dst[..head].copy_from_slice(&src[..head]);
+        d[0] = a;
+        d[1] = b;
+        i += 8;
     }
+    i += head;
     for (d, &s) in dst[i..].iter_mut().zip(&src[i..]) {
         if s == 0xFF {
             break;
