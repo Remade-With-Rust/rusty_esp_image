@@ -24,6 +24,8 @@
 #[cfg(feature = "alloc")]
 extern crate alloc;
 
+#[cfg(feature = "jpeg")]
+mod coded_rows;
 pub mod cut;
 pub mod driver;
 pub mod jpeg;

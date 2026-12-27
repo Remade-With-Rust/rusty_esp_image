@@ -242,6 +242,8 @@ pub mod encode {
     use rusty_esp_core::frame::{Frame, Geometry, PixelFormat, Planes};
     use rusty_jpeg::encode::{ColorType, Encoder, EncodingError, SliceWriter, YuyvImage};
 
+    use crate::coded_rows::GrayRows;
+
     /// A buffer this large always holds the JPEG of a `geometry` frame at
     /// any quality: three bytes per pixel (a baseline JPEG of noise at
     /// quality 100 stays under that) plus room for the headers.
@@ -292,9 +294,11 @@ pub mod encode {
             PixelFormat::Rgba8888 => {
                 Encoder::new(&mut writer, quality).encode(data, w, h, ColorType::Rgba)
             }
-            PixelFormat::Gray8 => {
-                Encoder::new(&mut writer, quality).encode(data, w, h, ColorType::Luma)
-            }
+            PixelFormat::Gray8 => Encoder::new(&mut writer, quality).encode_image(GrayRows {
+                data,
+                width: w,
+                height: h,
+            }),
             _ => return Err(Error::Unsupported),
         };
         match result {
