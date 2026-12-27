@@ -29,6 +29,7 @@ pub mod driver;
 pub mod jpeg;
 pub mod ops;
 pub mod pool;
+mod scan;
 pub mod sccb;
 pub mod sensor;
 pub mod source;

@@ -17,17 +17,8 @@
 //! identical output, consumed counts and counters over random streams in
 //! random pieces.
 
-use crate::jpeg::{find_first_eoi, skip_no_ff};
-
-/// The first index at or after `i` holding `FF`, or the end: eight bytes at
-/// a time while their maximum says none is, then byte by byte.
-fn next_ff(input: &[u8], i: usize) -> usize {
-    let j = skip_no_ff(input, i);
-    input[j..]
-        .iter()
-        .position(|&b| b == 0xFF)
-        .map_or(input.len(), |k| j + k)
-}
+use crate::jpeg::find_first_eoi;
+use crate::scan::find_ff;
 
 /// Copy `src` into `dst` up to its first `FF` (not copied) or the shorter
 /// length; the bytes copied. On an ESP32-S3 with `pie-s3` this is one pass
@@ -41,7 +32,7 @@ fn copy_run(src: &[u8], dst: &mut [u8]) -> usize {
     #[cfg(not(all(feature = "pie-s3", target_arch = "xtensa")))]
     {
         let m = src.len().min(dst.len());
-        let k = next_ff(&src[..m], 0);
+        let k = find_ff(&src[..m]);
         dst[..k].copy_from_slice(&src[..k]);
         k
     }
@@ -197,7 +188,7 @@ impl Cutter {
                 // that was not `FF` only counts as skipped: run to the next
                 // `FF` and count the run at once
                 if !self.prev_ff {
-                    let j = next_ff(input, i);
+                    let j = i + find_ff(&input[i..]);
                     counts.skipped += (j - i) as u64;
                     i = j;
                     if i == input.len() {
