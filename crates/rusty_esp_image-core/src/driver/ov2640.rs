@@ -304,7 +304,7 @@ impl<I: I2c> Ov2640<I> {
         for op in table {
             match *op {
                 RegOp::Write { addr, value } if addr == BANK_SEL => self.set_bank(value)?,
-                RegOp::Write { addr, value } => self.bus.write(addr, value)?,
+                RegOp::Write { addr, value } => self.bus.put(addr, value)?,
                 RegOp::DelayMs(ms) => delay_ms(ms),
             }
         }

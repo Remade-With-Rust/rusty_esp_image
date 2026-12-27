@@ -58,6 +58,14 @@ impl<I: I2c> Sccb<I> {
 
     /// Write one register.
     pub fn write(&mut self, reg: u16, value: u8) -> Result<()> {
+        self.put(reg, value)
+    }
+
+    /// The body of [`Sccb::write`], for the loops over a register table: a
+    /// sensor's tables are hundreds of writes, and at opt-level `s` each was
+    /// a call with its own frame.
+    #[inline(always)]
+    pub(crate) fn put(&mut self, reg: u16, value: u8) -> Result<()> {
         // the transaction ends the same buffer in both widths; an 8-bit
         // address is the 16-bit one without its first byte
         let [hi, lo] = reg.to_be_bytes();
@@ -92,7 +100,7 @@ impl<I: I2c> Sccb<I> {
         for op in table {
             match *op {
                 RegOp::Write { addr, value } => {
-                    self.write(addr, value)?;
+                    self.put(addr, value)?;
                     written += 1;
                 }
                 RegOp::DelayMs(ms) => delay_ms(ms),
