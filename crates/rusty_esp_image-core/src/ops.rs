@@ -24,7 +24,8 @@ fn expect_len(buf: &[u8], needed: usize) -> Result<()> {
     }
 }
 
-/// Crop a packed frame to the rectangle at (`x`, `y`) of size `w`×`h`.
+/// Crop a packed frame to the rectangle at (`x`, `y`) of size `w`×`h`. For
+/// YUYV `x` must be even, as `w` must: two pixels share their chroma.
 pub fn crop(
     src: &[u8],
     geometry: Geometry,
@@ -42,6 +43,11 @@ pub fn crop(
     if x.checked_add(w).is_none_or(|r| r > geometry.width)
         || y.checked_add(h).is_none_or(|b| b > geometry.height)
     {
+        return Err(Error::InvalidGeometry);
+    }
+    // a YUYV row can only be cut between pairs: from the odd pixel of one,
+    // every Cb would be read as Cr
+    if geometry.format == PixelFormat::Yuyv422 && x % 2 != 0 {
         return Err(Error::InvalidGeometry);
     }
     let out = Geometry::new(w, h, geometry.format)?;
@@ -152,6 +158,21 @@ pub fn rotate180(src: &[u8], bytes_per_pixel: usize, dst: &mut [u8]) -> Result<u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A YUYV pair shares one Cb and one Cr: a crop that began on the odd
+    /// pixel of a pair came out as `Y V Y U`, red for blue, and said `Ok`.
+    #[test]
+    fn a_yuyv_crop_starts_on_a_pair() {
+        let g = Geometry::new(4, 1, PixelFormat::Yuyv422).unwrap();
+        let src = [10u8, 90, 11, 200, 12, 91, 13, 201];
+        let mut dst = [0u8; 4];
+        assert_eq!(
+            crop(&src, g, 1, 0, 2, 1, &mut dst),
+            Err(Error::InvalidGeometry)
+        );
+        crop(&src, g, 2, 0, 2, 1, &mut dst).unwrap();
+        assert_eq!(dst, [12, 91, 13, 201]);
+    }
 
     #[test]
     fn downscale_crop_rotate() {
