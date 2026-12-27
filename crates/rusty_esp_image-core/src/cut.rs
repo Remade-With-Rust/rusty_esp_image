@@ -59,6 +59,13 @@ pub struct Cutter {
     walk: Walk,
 }
 
+/// Whether `FF b` is data where entropy-coded data is: a stuffed byte, a
+/// restart marker, or an `FF` that may yet start either.
+#[inline(always)]
+fn is_data(b: u8) -> bool {
+    matches!(b, 0x00 | 0xD0..=0xD7 | 0xFF)
+}
+
 /// Where [`find_first_eoi`]'s walk over a growing picture has got to: the
 /// same steps, taken as the bytes arrive. It waits wherever
 /// `find_first_eoi` would answer `None` for want of bytes; `Done(p)` and
@@ -74,6 +81,10 @@ enum Walk {
     Header(usize),
     /// In the entropy-coded data, at this offset.
     Entropy(usize),
+    /// In the entropy-coded data with nothing from this offset on that is
+    /// not data: the walk sleeps while the picture grows, until
+    /// [`Walk::wake`] tells it of a marker.
+    Scan(usize),
     /// The first end of image ends here.
     Done(usize),
     /// The header broke (a segment that does not start with `FF`).
@@ -81,6 +92,15 @@ enum Walk {
 }
 
 impl Walk {
+    /// An `FF` at `at` is followed by what is not data: walk again, from
+    /// there. The offset can be ahead already, past a scan header that is
+    /// still arriving; an `FF` in the header is not a marker.
+    fn wake(&mut self, at: usize) {
+        if let Walk::Scan(i) = *self {
+            *self = Walk::Entropy(i.max(at));
+        }
+    }
+
     /// Take every step `b` (the picture's first `b.len()` bytes) allows.
     /// `clean` is a range of `b` known to hold no `FF`: entropy steps over
     /// it are taken at once instead of byte by byte.
@@ -88,7 +108,7 @@ impl Walk {
         let n = b.len();
         loop {
             match *self {
-                Walk::Idle | Walk::Done(_) | Walk::Dead => return,
+                Walk::Idle | Walk::Done(_) | Walk::Dead | Walk::Scan(_) => return,
                 Walk::Header(i) => {
                     if i + 4 > n {
                         return;
@@ -113,7 +133,7 @@ impl Walk {
                         i = i.max(clean.1.min(n.saturating_sub(1)));
                     }
                     if i + 1 >= n {
-                        *self = Walk::Entropy(i);
+                        *self = Walk::Scan(i);
                         return;
                     }
                     if b[i] == 0xFF {
@@ -230,8 +250,11 @@ impl Cutter {
                     let j = i + k;
                     self.len += k;
                     i = j;
-                    // the walk over the run, which holds no `FF` (W13)
-                    self.walk.advance(&out[..self.len], (from, self.len));
+                    // the walk over the run, which holds no `FF` (W13);
+                    // inside the scan it has nothing to see
+                    if !matches!(self.walk, Walk::Scan(_)) {
+                        self.walk.advance(&out[..self.len], (from, self.len));
+                    }
                 }
                 // the run stopped at an `FF`: with the byte after it here too
                 // and neither an end of image nor another `FF`, the pair is
@@ -244,6 +267,9 @@ impl Cutter {
                     if b != 0xD9 && b != 0xFF {
                         pair[0] = 0xFF;
                         pair[1] = b;
+                        if !is_data(b) {
+                            self.walk.wake(self.len);
+                        }
                         self.len += 2;
                         i += 2;
                         continue;
@@ -257,6 +283,9 @@ impl Cutter {
             i += 1;
             out[self.len] = b;
             self.len += 1;
+            if self.prev_ff && !is_data(b) {
+                self.walk.wake(self.len - 2);
+            }
             if self.prev_ff && b == 0xD9 {
                 // what `find_first_eoi(&out[..len]) == Some(len)` answers,
                 // from the walk kept as the bytes came in (W13)
