@@ -55,6 +55,14 @@ pub(crate) fn find_ff(b: &[u8]) -> usize {
         .map_or(b.len(), |k| i + k)
 }
 
+/// The same in two passes, for two sides that share no word: `dst` is as long
+/// as `src`.
+fn search_then_copy(src: &[u8], dst: &mut [u8]) -> usize {
+    let k = find_ff(src);
+    dst[..k].copy_from_slice(&src[..k]);
+    k
+}
+
 /// Copy `src` into `dst` up to its first `FF` (not copied) or the shorter
 /// length; the bytes copied. `dst` past them is untouched.
 ///
@@ -65,6 +73,12 @@ pub(crate) fn find_ff(b: &[u8]) -> usize {
 pub(crate) fn copy_until_ff(src: &[u8], dst: &mut [u8]) -> usize {
     let m = src.len().min(dst.len());
     let (src, dst) = (&src[..m], &mut dst[..m]);
+    // asked before a byte is touched: with the two sides out of step no word
+    // of one is a word of the other, and a head copied here would be read
+    // once more by the search
+    if (src.as_ptr() as usize ^ dst.as_ptr() as usize) & 3 != 0 {
+        return search_then_copy(src, dst);
+    }
     let head = head_len(src);
     let end = head + ((m - head) & !3);
     // up to the word boundary: three bytes at most, not worth a block copy
@@ -75,9 +89,7 @@ pub(crate) fn copy_until_ff(src: &[u8], dst: &mut [u8]) -> usize {
         *d = s;
     }
     let (Some(s), Some(d)) = (as_i32(&src[head..end]), as_i32_mut(&mut dst[head..end])) else {
-        let k = find_ff(src);
-        dst[..k].copy_from_slice(&src[..k]);
-        return k;
+        return search_then_copy(src, dst);
     };
     let mut i = 0;
     for (s, d) in s.chunks_exact(2).zip(d.chunks_exact_mut(2)) {
