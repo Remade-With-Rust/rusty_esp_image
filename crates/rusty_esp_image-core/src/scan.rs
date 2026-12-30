@@ -55,6 +55,36 @@ pub(crate) fn find_ff(b: &[u8]) -> usize {
         .map_or(b.len(), |k| i + k)
 }
 
+/// Whole words of `s` into `d`, up to the first that holds an `FF`; the words
+/// copied. `d` is as long as `s`.
+///
+/// Out of line on purpose. This loop is nearly all of a picture; inside the
+/// cutter it shares the registers with everything the cutter keeps and reads
+/// some of it back from the stack on every trip. Here it has them to itself.
+#[inline(never)]
+fn copy_words(s: &[i32], d: &mut [i32]) -> usize {
+    let mut i = 0;
+    for (s, d) in s.chunks_exact(4).zip(d.chunks_exact_mut(4)) {
+        let (a, b, c, e) = (s[0], s[1], s[2], s[3]);
+        if has_ff(a) | has_ff(b) | has_ff(c) | has_ff(e) != 0 {
+            break;
+        }
+        d[0] = a;
+        d[1] = b;
+        d[2] = c;
+        d[3] = e;
+        i += 4;
+    }
+    for (&s, d) in s[i..].iter().zip(&mut d[i..]) {
+        if has_ff(s) != 0 {
+            break;
+        }
+        *d = s;
+        i += 1;
+    }
+    i
+}
+
 /// The same in two passes, for two sides that share no word: `dst` is as long
 /// as `src`.
 fn search_then_copy(src: &[u8], dst: &mut [u8]) -> usize {
@@ -91,22 +121,8 @@ pub(crate) fn copy_until_ff(src: &[u8], dst: &mut [u8]) -> usize {
     let (Some(s), Some(d)) = (as_i32(&src[head..end]), as_i32_mut(&mut dst[head..end])) else {
         return search_then_copy(src, dst);
     };
-    let mut i = 0;
-    for (s, d) in s.chunks_exact(2).zip(d.chunks_exact_mut(2)) {
-        let (a, b) = (s[0], s[1]);
-        if has_ff(a) | has_ff(b) != 0 {
-            // at most three bytes are left to the loop below
-            if has_ff(a) == 0 {
-                d[0] = a;
-                i += 4;
-            }
-            break;
-        }
-        d[0] = a;
-        d[1] = b;
-        i += 8;
-    }
-    i += head;
+    // what is left is the word that stopped it, or the last three bytes
+    let mut i = head + 4 * copy_words(s, d);
     for (d, &s) in dst[i..].iter_mut().zip(&src[i..]) {
         if s == 0xFF {
             break;
