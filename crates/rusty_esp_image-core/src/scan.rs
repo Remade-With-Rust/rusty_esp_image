@@ -55,8 +55,22 @@ pub(crate) fn find_ff(b: &[u8]) -> usize {
         .map_or(b.len(), |k| i + k)
 }
 
-/// Whole words of `s` into `d`, up to the first that holds an `FF`; the words
-/// copied. `d` is as long as `s`.
+/// Whether every `FF` of `w`, which holds one, is a stuffed one: followed by
+/// `00`, the last byte's in the word `next`.
+#[inline(always)]
+fn only_stuffed(w: i32, next: i32) -> bool {
+    // the first byte in memory at the bottom
+    let (w, next) = (u32::from_le(w as u32), u32::from_le(next as u32));
+    // a one in every byte that is `FF`: exact in each of them, where `has_ff`
+    // is exact only for the word
+    let ff = ((w & 0x7F7F_7F7F).wrapping_add(0x0101_0101) & w & 0x8080_8080) >> 7;
+    // `FF` over every byte that comes after one
+    let after = (ff << 8) * 0xFF;
+    after & w == 0 && (ff >> 24 == 0 || next & 0xFF == 0)
+}
+
+/// Whole words of `s` into `d`, up to the first that holds an `FF` that is not
+/// a stuffed one, or not seen to be; the words copied. `d` is as long as `s`.
 ///
 /// Out of line on purpose. This loop is nearly all of a picture; inside the
 /// cutter it shares the registers with everything the cutter keeps and reads
@@ -64,25 +78,35 @@ pub(crate) fn find_ff(b: &[u8]) -> usize {
 #[inline(never)]
 fn copy_words(s: &[i32], d: &mut [i32]) -> usize {
     let mut i = 0;
-    for (s, d) in s.chunks_exact(4).zip(d.chunks_exact_mut(4)) {
-        let (a, b, c, e) = (s[0], s[1], s[2], s[3]);
-        if has_ff(a) | has_ff(b) | has_ff(c) | has_ff(e) != 0 {
-            break;
+    loop {
+        for (s, d) in s[i..].chunks_exact(4).zip(d[i..].chunks_exact_mut(4)) {
+            let (a, b, c, e) = (s[0], s[1], s[2], s[3]);
+            if has_ff(a) | has_ff(b) | has_ff(c) | has_ff(e) != 0 {
+                break;
+            }
+            d[0] = a;
+            d[1] = b;
+            d[2] = c;
+            d[3] = e;
+            i += 4;
         }
-        d[0] = a;
-        d[1] = b;
-        d[2] = c;
-        d[3] = e;
-        i += 4;
-    }
-    for (&s, d) in s[i..].iter().zip(&mut d[i..]) {
-        if has_ff(s) != 0 {
-            break;
+        // word by word through the one that stopped it, then on in fours
+        loop {
+            let (Some(&w), Some(d)) = (s.get(i), d.get_mut(i)) else {
+                return i;
+            };
+            let hit = has_ff(w) != 0;
+            // with no word after it to look at, an `FF` at its end stops
+            if hit && !only_stuffed(w, s.get(i + 1).copied().unwrap_or(-1)) {
+                return i;
+            }
+            *d = w;
+            i += 1;
+            if hit {
+                break;
+            }
         }
-        *d = s;
-        i += 1;
     }
-    i
 }
 
 /// The same in two passes, for two sides that share no word: `dst` is as long
@@ -93,14 +117,19 @@ fn search_then_copy(src: &[u8], dst: &mut [u8]) -> usize {
     k
 }
 
-/// Copy `src` into `dst` up to its first `FF` (not copied) or the shorter
-/// length; the bytes copied. `dst` past them is untouched.
+/// Copy `src` into `dst` up to an `FF` (not copied) or the shorter length; the
+/// bytes copied. `dst` past them is untouched. It stops at the first `FF` that
+/// is not followed by `00`, or at a stuffed one before it: an `FF` it copied
+/// had its `00` copied too.
+///
+/// An `FF 00` is data, and nearly every `FF` of a picture is one: leaving the
+/// words for it costs a tail, a pair and a new head, each byte by byte.
 ///
 /// A camera's pictures start on a block boundary of the DMA ring and on the
 /// first byte of the caller's slot, so the two sides share their alignment:
 /// the words the scan has just loaded are stored as they are, and the run is
 /// read once instead of once to find its end and once more to copy it.
-pub(crate) fn copy_until_ff(src: &[u8], dst: &mut [u8]) -> usize {
+pub(crate) fn copy_past_stuffed(src: &[u8], dst: &mut [u8]) -> usize {
     let m = src.len().min(dst.len());
     let (src, dst) = (&src[..m], &mut dst[..m]);
     // asked before a byte is touched: with the two sides out of step no word
@@ -179,13 +208,31 @@ mod tests {
     }
 
     #[test]
-    fn the_copy_stops_where_the_scan_does_and_writes_nothing_past_it() {
-        let mut s = 7u32;
+    fn a_word_of_stuffed_ffs_is_told_from_any_other() {
+        // every word over the bytes that matter, and what may follow it
+        let bytes = [0x00u8, 0x01, 0x7F, 0x80, 0xD9, 0xFE, 0xFF];
+        for n in 0..7usize.pow(5) {
+            let b: [u8; 5] = core::array::from_fn(|k| bytes[n / 7usize.pow(k as u32) % 7]);
+            let want = (0..4).all(|k| b[k] != 0xFF || b[k + 1] == 0);
+            let w = i32::from_ne_bytes([b[0], b[1], b[2], b[3]]);
+            let next = i32::from_ne_bytes([b[4], 0xFF, 0xFF, 0xFF]);
+            assert_eq!(only_stuffed(w, next), want, "{b:02x?}");
+        }
+    }
+
+    #[test]
+    fn the_copy_stops_at_an_ff_and_writes_nothing_past_it() {
+        let (mut s, mut past) = (7u32, 0usize);
         let mut src = vec![0u8; 120];
         for round in 0..20_000usize {
+            let mut ff = false;
             for b in &mut src {
                 s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                *b = if (s >> 16) & 0x3F == 0 {
+                // three `FF`s in four are stuffed
+                let stuff = core::mem::replace(&mut ff, (s >> 16) & 0x1F == 0);
+                *b = if stuff && s >> 30 != 0 {
+                    0
+                } else if ff {
                     0xFF
                 } else {
                     (s >> 24) as u8 & 0xFE
@@ -196,12 +243,17 @@ mod tests {
             let (sl, dl) = (round % 97, round / 7 % 97);
             let mut dst = [0xA5u8; 120];
             let from = &src[sa..sa + sl];
-            let k = copy_until_ff(from, &mut dst[da..da + dl]);
+            let k = copy_past_stuffed(from, &mut dst[da..da + dl]);
             let m = sl.min(dl);
-            let want = from[..m].iter().position(|&x| x == 0xFF).unwrap_or(m);
-            assert_eq!(k, want);
+            // it stopped at an `FF` or the end, and no later than the first
+            // `FF` that is not stuffed
+            assert!(k == m || from[k] == 0xFF);
+            let stuffed = |i: usize| from[i] != 0xFF || from[..k].get(i + 1) == Some(&0);
+            assert!((0..k).all(stuffed), "{from:02x?} {k}");
+            past += usize::from(from[..k].contains(&0xFF));
             assert_eq!(dst[da..da + k], from[..k]);
             assert!(dst[..da].iter().chain(&dst[da + k..]).all(|&b| b == 0xA5));
         }
+        assert!(past > 1000, "stuffed bytes were copied over: {past}");
     }
 }

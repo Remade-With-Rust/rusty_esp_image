@@ -19,7 +19,7 @@
 
 use crate::jpeg::find_first_eoi;
 #[cfg(not(all(feature = "pie-s3", target_arch = "xtensa")))]
-use crate::scan::{copy_until_ff, find_ff};
+use crate::scan::{copy_past_stuffed, find_ff};
 
 /// The first index of `FF` in `b`, or its length: with `pie-s3` on an
 /// ESP32-S3 through [`skip_no_ff`](crate::jpeg), the seam a vector search
@@ -33,10 +33,11 @@ fn find_ff(b: &[u8]) -> usize {
         .map_or(b.len(), |k| j + k)
 }
 
-/// Copy `src` into `dst` up to its first `FF` (not copied) or the shorter
-/// length; the bytes copied. On an ESP32-S3 with `pie-s3` this is one pass
-/// on the vector unit, `rusty_esp_dsp-esp`'s `copy_until_ff` (round 2, R6);
-/// elsewhere the same in one pass over aligned words.
+/// Copy `src` into `dst` up to an `FF` (not copied) or the shorter length;
+/// the bytes copied, in which every `FF` is followed by its `00`. On an
+/// ESP32-S3 with `pie-s3` this is one pass on the vector unit up to the first
+/// `FF`, `rusty_esp_dsp-esp`'s `copy_until_ff` (round 2, R6); elsewhere one
+/// pass over aligned words that goes on past the stuffed ones.
 fn copy_run(src: &[u8], dst: &mut [u8]) -> usize {
     #[cfg(all(feature = "pie-s3", target_arch = "xtensa"))]
     {
@@ -44,7 +45,7 @@ fn copy_run(src: &[u8], dst: &mut [u8]) -> usize {
     }
     #[cfg(not(all(feature = "pie-s3", target_arch = "xtensa")))]
     {
-        copy_until_ff(src, dst)
+        copy_past_stuffed(src, dst)
     }
 }
 
@@ -113,8 +114,8 @@ impl Walk {
     }
 
     /// Take every step `b` (the picture's first `b.len()` bytes) allows.
-    /// `clean` is a range of `b` known to hold no `FF`: entropy steps over
-    /// it are taken at once instead of byte by byte.
+    /// `clean` is a range of `b` in which every `FF` is followed by `00`:
+    /// entropy steps over it are taken at once instead of byte by byte.
     fn advance(&mut self, b: &[u8], clean: (usize, usize)) {
         let n = b.len();
         loop {
@@ -138,8 +139,8 @@ impl Walk {
                     };
                 }
                 Walk::Entropy(mut i) => {
-                    // over a range with no `FF`, every step is `i += 1`
-                    // while `i + 1 < n`
+                    // over a range with no `FF` but stuffed ones, every
+                    // step is `i += 1` while `i + 1 < n`
                     if i >= clean.0 && i < clean.1 {
                         i = i.max(clean.1.min(n.saturating_sub(1)));
                     }
@@ -254,8 +255,9 @@ impl Cutter {
                 continue;
             }
             // W6: inside a picture, bytes that are not `FF` after a byte that
-            // was not `FF` are only copied: copy the run up to the next `FF`
-            // (or the slot's end) at once
+            // was not `FF` are only copied, and so is an `FF 00`: copy the run
+            // up to the next `FF` that may be more (or the slot's end) at
+            // once
             if !self.prev_ff {
                 let end = input.len().min(i + (out.len() - self.len));
                 let from = self.len;
@@ -264,7 +266,7 @@ impl Cutter {
                     let j = i + k;
                     self.len += k;
                     i = j;
-                    // the walk over the run, which holds no `FF` (W13);
+                    // the walk over the run, which holds no marker (W13);
                     // inside the scan it has nothing to see
                     if !matches!(self.walk, Walk::Scan(_)) {
                         self.walk.advance(&out[..self.len], (from, self.len));
@@ -475,7 +477,9 @@ mod tests {
         let mut steps = Vec::new();
         let mut at = 0usize;
         while at < s.len() {
-            let n = 1 + r.below(97);
+            // short pieces, and now and then one that holds whole pictures
+            let most = if r.below(4) == 0 { 1500 } else { 97 };
+            let n = 1 + r.below(most);
             let piece = &s[at..(at + n).min(s.len())];
             let (used, done) = f(&mut c, piece, &mut out, &mut counts);
             steps.push(used);
