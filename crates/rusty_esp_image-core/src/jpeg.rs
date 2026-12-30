@@ -232,8 +232,9 @@ pub(crate) fn skip_no_ff(bytes: &[u8], mut i: usize) -> usize {
 /// `rusty_jpeg` (`no_std` + `alloc`, the 0.4 release made for this).
 ///
 /// YUYV is coded as the sensor delivered it (`rusty_jpeg::YuyvImage`, no
-/// colour conversion of our own); RGB888, BGR888, RGBA8888 and Gray8 go
-/// through the encoder's own colour types. The output is a baseline JPEG
+/// colour conversion of our own); RGB888, BGR888, RGBA8888 and Gray8 are
+/// handed over as rows by `coded_rows`, which gives the encoder the samples
+/// its own colour types would. The output is a baseline JPEG
 /// with the standard Huffman tables, which is what the RTP/JPEG payloader
 /// and every browser expect. Feature `jpeg`.
 #[cfg(feature = "jpeg")]
