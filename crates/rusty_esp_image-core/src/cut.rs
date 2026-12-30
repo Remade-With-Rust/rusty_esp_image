@@ -19,8 +19,19 @@
 
 use crate::jpeg::find_first_eoi;
 #[cfg(not(all(feature = "pie-s3", target_arch = "xtensa")))]
-use crate::scan::copy_until_ff;
-use crate::scan::find_ff;
+use crate::scan::{copy_until_ff, find_ff};
+
+/// The first index of `FF` in `b`, or its length: with `pie-s3` on an
+/// ESP32-S3 through [`skip_no_ff`](crate::jpeg), the seam a vector search
+/// goes behind, and elsewhere a word at a time.
+#[cfg(all(feature = "pie-s3", target_arch = "xtensa"))]
+fn find_ff(b: &[u8]) -> usize {
+    let j = crate::jpeg::skip_no_ff(b, 0);
+    b[j..]
+        .iter()
+        .position(|&x| x == 0xFF)
+        .map_or(b.len(), |k| j + k)
+}
 
 /// Copy `src` into `dst` up to its first `FF` (not copied) or the shorter
 /// length; the bytes copied. On an ESP32-S3 with `pie-s3` this is one pass
