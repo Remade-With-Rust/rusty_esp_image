@@ -47,7 +47,7 @@ pub fn crop(
     }
     // a YUYV row can only be cut between pairs: from the odd pixel of one,
     // every Cb would be read as Cr
-    if geometry.format == PixelFormat::Yuyv422 && x % 2 != 0 {
+    if geometry.format == PixelFormat::Yuyv422 && !x.is_multiple_of(2) {
         return Err(Error::InvalidGeometry);
     }
     let out = Geometry::new(w, h, geometry.format)?;
@@ -118,7 +118,7 @@ pub fn rotate90_gray8(src: &[u8], width: u32, height: u32, dst: &mut [u8]) -> Re
 
 /// Rotate a packed image 180° in place-compatible fashion (into `dst`).
 pub fn rotate180(src: &[u8], bytes_per_pixel: usize, dst: &mut [u8]) -> Result<usize> {
-    if bytes_per_pixel == 0 || src.len() % bytes_per_pixel != 0 {
+    if bytes_per_pixel == 0 || !src.len().is_multiple_of(bytes_per_pixel) {
         return Err(Error::InvalidGeometry);
     }
     expect_len(dst, src.len())?;

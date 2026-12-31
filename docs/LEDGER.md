@@ -263,14 +263,15 @@ Kept, and not counted as wins:
 - `Cutter::feed` panicked on a slot under two bytes. Fixed; test seen to panic.
 - `ops::crop` of YUYV from an odd `x` swapped Cb and Cr and said `Ok`. Fixed to
   `InvalidGeometry`; test seen to fail.
-- **Open:** `jpeg::encode::max_bytes` says it always holds the JPEG. It does
-  not: noise at quality 100 took 364,407 bytes (RGB888) and 393,478 (YUYV) of a
+- **Fixed 2026-12-30:** `jpeg::encode::max_bytes` said it always holds the
+  JPEG. It did not: noise at quality 100 took 364,407 bytes (RGB888) and 393,478 (YUYV) of a
   QVGA frame against its 234,496, YUYV already 241,379 at quality 95, and a
   1x4000 picture passes it at quality 80. The encoder then answers
-  `BufferTooSmall { needed }` with the size the caller already gave. Raising it
-  changes what every caller allocates, so it is written down, not changed.
-- **Open:** the `jpeg` feature needs Rust 1.87 (`rusty_jpeg` 0.5.2 says so);
-  the crate declares 1.85.
+  `BufferTooSmall { needed }` with the size the caller already gave. It is now
+  the coder's own bound for each block, so a caller that sizes a buffer with it
+  allocates more than before. Test `max_bytes_holds_the_worst_picture`.
+- **Fixed 2026-12-30:** the `jpeg` feature needs Rust 1.87 (`rusty_jpeg` says
+  so) and the crate declared 1.85; it declares 1.87.
 - **Open, as on main:** `pie-s3` does not build for the ESP32-S3 against the
   locked `rusty_esp_dsp-esp` 0.1.3, which has no `copy_until_ff`. No firmware
   enables it. The padding search stays behind `skip_no_ff` in such a build.

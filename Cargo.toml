@@ -13,7 +13,7 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/Remade-With-Rust/rusty_esp_image"
 homepage = "https://www.mata.network/"
 authors = ["Remade With Rust"]
-rust-version = "1.85"
+rust-version = "1.87"
 
 [workspace.lints.rust]
 unsafe_code = "deny"
