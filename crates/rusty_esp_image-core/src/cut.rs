@@ -18,8 +18,9 @@
 //! random pieces.
 
 use crate::jpeg::find_first_eoi;
+use crate::scan::copy_past_stuffed;
 #[cfg(not(all(feature = "pie-s3", target_arch = "xtensa")))]
-use crate::scan::{copy_past_stuffed, find_ff};
+use crate::scan::find_ff;
 
 /// The first index of `FF` in `b`, or its length: with `pie-s3` on an
 /// ESP32-S3 through [`skip_no_ff`](crate::jpeg), the seam a vector search
@@ -31,22 +32,6 @@ fn find_ff(b: &[u8]) -> usize {
         .iter()
         .position(|&x| x == 0xFF)
         .map_or(b.len(), |k| j + k)
-}
-
-/// Copy `src` into `dst` up to an `FF` (not copied) or the shorter length;
-/// the bytes copied, in which every `FF` is followed by its `00`. On an
-/// ESP32-S3 with `pie-s3` this is one pass on the vector unit up to the first
-/// `FF`, `rusty_esp_dsp-esp`'s `copy_until_ff` (round 2, R6); elsewhere one
-/// pass over aligned words that goes on past the stuffed ones.
-fn copy_run(src: &[u8], dst: &mut [u8]) -> usize {
-    #[cfg(all(feature = "pie-s3", target_arch = "xtensa"))]
-    {
-        rusty_esp_dsp_esp::pie_s3::copy_until_ff(src, dst)
-    }
-    #[cfg(not(all(feature = "pie-s3", target_arch = "xtensa")))]
-    {
-        copy_past_stuffed(src, dst)
-    }
 }
 
 /// The counters a cut keeps, added to as bytes go by.
@@ -261,7 +246,7 @@ impl Cutter {
             if !self.prev_ff {
                 let end = input.len().min(i + (out.len() - self.len));
                 let from = self.len;
-                let k = copy_run(&input[i..end], &mut out[from..]);
+                let k = copy_past_stuffed(&input[i..end], &mut out[from..]);
                 if k > 0 {
                     let j = i + k;
                     self.len += k;

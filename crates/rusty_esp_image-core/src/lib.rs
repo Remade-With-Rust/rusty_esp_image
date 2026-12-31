@@ -31,8 +31,7 @@ pub mod driver;
 pub mod jpeg;
 pub mod ops;
 pub mod pool;
-// the portable half: under `pie-s3` the vector unit's routes are taken instead
-#[cfg(not(all(feature = "pie-s3", target_arch = "xtensa")))]
+// the portable half; under `pie-s3` only its search has a vector twin
 mod scan;
 pub mod sccb;
 pub mod sensor;

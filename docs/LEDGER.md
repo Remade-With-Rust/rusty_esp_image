@@ -272,9 +272,10 @@ Kept, and not counted as wins:
   allocates more than before. Test `max_bytes_holds_the_worst_picture`.
 - **Fixed 2026-12-30:** the `jpeg` feature needs Rust 1.87 (`rusty_jpeg` says
   so) and the crate declared 1.85; it declares 1.87.
-- **Open, as on main:** `pie-s3` does not build for the ESP32-S3 against the
-  locked `rusty_esp_dsp-esp` 0.1.3, which has no `copy_until_ff`. No firmware
-  enables it. The padding search stays behind `skip_no_ff` in such a build.
+- **Fixed 2026-12-30:** `pie-s3` did not build for the ESP32-S3: the copy of a
+  run called `rusty_esp_dsp-esp`'s `copy_until_ff`, which no release has. The
+  copy is now `scan::copy_past_stuffed` on every target. The padding search
+  stays behind `skip_no_ff` in such a build.
 
 ### Tried and not taken
 
