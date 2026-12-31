@@ -1499,9 +1499,9 @@ dependencies = [
 
 [[package]]
 name = "rusty_jpeg"
-version = "0.5.2"
+version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e892a21baa9df0b933988425a2dab75824ae9add63906fca2eb739318956e3f5"
+checksum = "3767e3e4763d23c412c1f930278452ace06e216677c0704fddb6d40433c5e7c8"
 
 [[package]]
 name = "ryu"
