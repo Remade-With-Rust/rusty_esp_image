@@ -17,34 +17,21 @@
 //! identical output, consumed counts and counters over random streams in
 //! random pieces.
 
-use crate::jpeg::{find_first_eoi, skip_no_ff};
+use crate::jpeg::find_first_eoi;
+use crate::scan::copy_past_stuffed;
+#[cfg(not(all(feature = "pie-s3", target_arch = "xtensa")))]
+use crate::scan::find_ff;
 
-/// The first index at or after `i` holding `FF`, or the end: eight bytes at
-/// a time while their maximum says none is, then byte by byte.
-fn next_ff(input: &[u8], i: usize) -> usize {
-    let j = skip_no_ff(input, i);
-    input[j..]
+/// The first index of `FF` in `b`, or its length: with `pie-s3` on an
+/// ESP32-S3 through [`skip_no_ff`](crate::jpeg), the seam a vector search
+/// goes behind, and elsewhere a word at a time.
+#[cfg(all(feature = "pie-s3", target_arch = "xtensa"))]
+fn find_ff(b: &[u8]) -> usize {
+    let j = crate::jpeg::skip_no_ff(b, 0);
+    b[j..]
         .iter()
-        .position(|&b| b == 0xFF)
-        .map_or(input.len(), |k| j + k)
-}
-
-/// Copy `src` into `dst` up to its first `FF` (not copied) or the shorter
-/// length; the bytes copied. On an ESP32-S3 with `pie-s3` this is one pass
-/// on the vector unit, `rusty_esp_dsp-esp`'s `copy_until_ff` (round 2, R6);
-/// elsewhere the scan and the block copy W6 made it.
-fn copy_run(src: &[u8], dst: &mut [u8]) -> usize {
-    #[cfg(all(feature = "pie-s3", target_arch = "xtensa"))]
-    {
-        rusty_esp_dsp_esp::pie_s3::copy_until_ff(src, dst)
-    }
-    #[cfg(not(all(feature = "pie-s3", target_arch = "xtensa")))]
-    {
-        let m = src.len().min(dst.len());
-        let k = next_ff(&src[..m], 0);
-        dst[..k].copy_from_slice(&src[..k]);
-        k
-    }
+        .position(|&x| x == 0xFF)
+        .map_or(b.len(), |k| j + k)
 }
 
 /// The counters a cut keeps, added to as bytes go by.
@@ -69,6 +56,13 @@ pub struct Cutter {
     walk: Walk,
 }
 
+/// Whether `FF b` is data where entropy-coded data is: a stuffed byte, a
+/// restart marker, or an `FF` that may yet start either.
+#[inline(always)]
+fn is_data(b: u8) -> bool {
+    matches!(b, 0x00 | 0xD0..=0xD7 | 0xFF)
+}
+
 /// Where [`find_first_eoi`]'s walk over a growing picture has got to: the
 /// same steps, taken as the bytes arrive. It waits wherever
 /// `find_first_eoi` would answer `None` for want of bytes; `Done(p)` and
@@ -84,6 +78,10 @@ enum Walk {
     Header(usize),
     /// In the entropy-coded data, at this offset.
     Entropy(usize),
+    /// In the entropy-coded data with nothing from this offset on that is
+    /// not data: the walk sleeps while the picture grows, until
+    /// [`Walk::wake`] tells it of a marker.
+    Scan(usize),
     /// The first end of image ends here.
     Done(usize),
     /// The header broke (a segment that does not start with `FF`).
@@ -91,14 +89,23 @@ enum Walk {
 }
 
 impl Walk {
+    /// An `FF` at `at` is followed by what is not data: walk again, from
+    /// there. The offset can be ahead already, past a scan header that is
+    /// still arriving; an `FF` in the header is not a marker.
+    fn wake(&mut self, at: usize) {
+        if let Walk::Scan(i) = *self {
+            *self = Walk::Entropy(i.max(at));
+        }
+    }
+
     /// Take every step `b` (the picture's first `b.len()` bytes) allows.
-    /// `clean` is a range of `b` known to hold no `FF`: entropy steps over
-    /// it are taken at once instead of byte by byte.
+    /// `clean` is a range of `b` in which every `FF` is followed by `00`:
+    /// entropy steps over it are taken at once instead of byte by byte.
     fn advance(&mut self, b: &[u8], clean: (usize, usize)) {
         let n = b.len();
         loop {
             match *self {
-                Walk::Idle | Walk::Done(_) | Walk::Dead => return,
+                Walk::Idle | Walk::Done(_) | Walk::Dead | Walk::Scan(_) => return,
                 Walk::Header(i) => {
                     if i + 4 > n {
                         return;
@@ -117,13 +124,13 @@ impl Walk {
                     };
                 }
                 Walk::Entropy(mut i) => {
-                    // over a range with no `FF`, every step is `i += 1`
-                    // while `i + 1 < n`
+                    // over a range with no `FF` but stuffed ones, every
+                    // step is `i += 1` while `i + 1 < n`
                     if i >= clean.0 && i < clean.1 {
                         i = i.max(clean.1.min(n.saturating_sub(1)));
                     }
                     if i + 1 >= n {
-                        *self = Walk::Entropy(i);
+                        *self = Walk::Scan(i);
                         return;
                     }
                     if b[i] == 0xFF {
@@ -197,7 +204,7 @@ impl Cutter {
                 // that was not `FF` only counts as skipped: run to the next
                 // `FF` and count the run at once
                 if !self.prev_ff {
-                    let j = next_ff(input, i);
+                    let j = i + find_ff(&input[i..]);
                     counts.skipped += (j - i) as u64;
                     i = j;
                     if i == input.len() {
@@ -209,8 +216,11 @@ impl Cutter {
                 counts.skipped += 1;
                 if self.prev_ff && b == 0xD8 {
                     self.in_frame = true;
-                    out[0] = 0xFF;
-                    out[1] = 0xD8;
+                    // a slot without room for the marker is found full on the
+                    // next byte, as any slot the picture does not fit is
+                    if let Some(soi) = out.get_mut(..2) {
+                        soi.copy_from_slice(&[0xFF, 0xD8]);
+                    }
                     self.len = 2;
                     self.prev_ff = false;
                     self.walk = Walk::Header(2);
@@ -230,18 +240,43 @@ impl Cutter {
                 continue;
             }
             // W6: inside a picture, bytes that are not `FF` after a byte that
-            // was not `FF` are only copied: copy the run up to the next `FF`
-            // (or the slot's end) at once
+            // was not `FF` are only copied, and so is an `FF 00`: copy the run
+            // up to the next `FF` that may be more (or the slot's end) at
+            // once
             if !self.prev_ff {
                 let end = input.len().min(i + (out.len() - self.len));
                 let from = self.len;
-                let k = copy_run(&input[i..end], &mut out[from..]);
+                let k = copy_past_stuffed(&input[i..end], &mut out[from..]);
                 if k > 0 {
                     let j = i + k;
                     self.len += k;
                     i = j;
-                    // the walk over the run, which holds no `FF` (W13)
-                    self.walk.advance(&out[..self.len], (from, self.len));
+                    // the walk over the run, which holds no marker (W13);
+                    // inside the scan it has nothing to see
+                    if !matches!(self.walk, Walk::Scan(_)) {
+                        self.walk.advance(&out[..self.len], (from, self.len));
+                    }
+                }
+                // the run stopped at an `FF`: with the byte after it here too
+                // and neither an end of image nor another `FF`, the pair is
+                // copied and nothing else happens to it -- what the two trips
+                // below would do, and what nearly every `FF` of a picture is
+                // (a stuffed `FF 00`)
+                if let (Some(&[0xFF, b]), Some(pair)) =
+                    (input.get(i..i + 2), out.get_mut(self.len..self.len + 2))
+                {
+                    if b != 0xD9 && b != 0xFF {
+                        pair[0] = 0xFF;
+                        pair[1] = b;
+                        if !is_data(b) {
+                            self.walk.wake(self.len);
+                        }
+                        self.len += 2;
+                        i += 2;
+                        continue;
+                    }
+                }
+                if k > 0 {
                     continue;
                 }
             }
@@ -249,6 +284,9 @@ impl Cutter {
             i += 1;
             out[self.len] = b;
             self.len += 1;
+            if self.prev_ff && !is_data(b) {
+                self.walk.wake(self.len - 2);
+            }
             if self.prev_ff && b == 0xD9 {
                 // what `find_first_eoi(&out[..len]) == Some(len)` answers,
                 // from the walk kept as the bytes came in (W13)
@@ -283,8 +321,9 @@ pub fn reference(
             counts.skipped += 1;
             if c.prev_ff && b == 0xD8 {
                 c.in_frame = true;
-                out[0] = 0xFF;
-                out[1] = 0xD8;
+                if let Some(soi) = out.get_mut(..2) {
+                    soi.copy_from_slice(&[0xFF, 0xD8]);
+                }
                 c.len = 2;
                 c.prev_ff = false;
             } else {
@@ -423,7 +462,9 @@ mod tests {
         let mut steps = Vec::new();
         let mut at = 0usize;
         while at < s.len() {
-            let n = 1 + r.below(97);
+            // short pieces, and now and then one that holds whole pictures
+            let most = if r.below(4) == 0 { 1500 } else { 97 };
+            let n = 1 + r.below(most);
             let piece = &s[at..(at + n).min(s.len())];
             let (used, done) = f(&mut c, piece, &mut out, &mut counts);
             steps.push(used);
@@ -462,6 +503,29 @@ mod tests {
             let a = run(reference, &s, slot, &mut Lcg(pieces | 1));
             let b = run(feed, &s, slot, &mut Lcg(pieces | 1));
             assert_eq!(a, b, "seed {seed}");
+        }
+    }
+
+    /// A slot that cannot hold even the start-of-image is a slot too small
+    /// for the picture, not a panic.
+    #[test]
+    fn a_slot_under_two_bytes_counts_the_picture_too_small() {
+        let mut r = Lcg(9);
+        let mut s = picture(&mut r, 40, false);
+        let second = picture(&mut r, 60, true);
+        s.extend_from_slice(&second);
+        for slot in 0..2 {
+            for f in [reference as FeedFn, feed] {
+                let mut c = Cutter::new();
+                let mut k = CutCounts::default();
+                let mut out = vec![0u8; slot];
+                assert_eq!(f(&mut c, &s, &mut out, &mut k), (s.len(), None));
+                assert!(k.too_small >= 2 && c.is_empty());
+                // the next grab brings a real slot
+                let mut out = vec![0u8; 1024];
+                let (used, done) = f(&mut c, &second, &mut out, &mut k);
+                assert_eq!((used, done), (second.len(), Some(second.len())));
+            }
         }
     }
 

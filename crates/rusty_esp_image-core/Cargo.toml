@@ -24,7 +24,7 @@ alloc = ["rusty_esp_core/alloc", "rusty_esp_dsp/alloc"]
 # every twin is gated byte-identical against the scalar it replaces, and
 # off-chip the twins ARE that scalar.
 pie-s3 = ["dep:rusty_esp_dsp-esp", "rusty_esp_dsp-esp/pie-s3"]
-# JPEG encoding on the chip through `rusty_jpeg` 0.4 (`no_std` + `alloc`):
+# JPEG encoding on the chip through `rusty_jpeg` 0.5 (`no_std` + `alloc`):
 # `jpeg::encode`. Off by default so a probe-only consumer carries no codec.
 jpeg = ["alloc", "dep:rusty_jpeg"]
 
@@ -36,12 +36,12 @@ rusty_esp_dsp-esp = { workspace = true, optional = true }
 embedded-hal = "1.0"
 # The house JPEG codec with no default features (no `std`, no SIMD): the
 # portable scalar build is the chip build.
-rusty_jpeg = { version = "0.5.2", default-features = false, optional = true }
+rusty_jpeg = { version = "0.5.3", default-features = false, optional = true }
 
 [dev-dependencies]
 # Host oracle for the JPEG probe: real baseline and progressive JPEGs of known
 # geometry, encoded by the house encoder.
-rusty_jpeg = { version = "0.5.2", default-features = false, features = ["std"] }
+rusty_jpeg = { version = "0.5.3", default-features = false, features = ["std"] }
 
 [lints]
 workspace = true

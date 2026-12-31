@@ -232,25 +232,53 @@ pub(crate) fn skip_no_ff(bytes: &[u8], mut i: usize) -> usize {
 /// `rusty_jpeg` (`no_std` + `alloc`, the 0.4 release made for this).
 ///
 /// YUYV is coded as the sensor delivered it (`rusty_jpeg::YuyvImage`, no
-/// colour conversion of our own); RGB888, BGR888, RGBA8888 and Gray8 go
-/// through the encoder's own colour types. The output is a baseline JPEG
+/// colour conversion of our own); RGB888, BGR888, RGBA8888 and Gray8 are
+/// handed over as rows by `coded_rows`, which gives the encoder the samples
+/// its own colour types would. The output is a baseline JPEG
 /// with the standard Huffman tables, which is what the RTP/JPEG payloader
 /// and every browser expect. Feature `jpeg`.
 #[cfg(feature = "jpeg")]
 pub mod encode {
     use rusty_esp_core::error::{Error, Result};
     use rusty_esp_core::frame::{Frame, Geometry, PixelFormat, Planes};
-    use rusty_jpeg::encode::{ColorType, Encoder, EncodingError, SliceWriter, YuyvImage};
+    use rusty_jpeg::encode::{Encoder, EncodingError, SliceWriter, YuyvImage};
 
-    /// A buffer this large always holds the JPEG of a `geometry` frame at
-    /// any quality: three bytes per pixel (a baseline JPEG of noise at
-    /// quality 100 stays under that) plus room for the headers.
+    use crate::coded_rows::{GrayRows, RgbRows};
+
+    /// The most one coded 8x8 block takes in the file.
+    ///
+    /// A block of 8-bit samples has at most 64 * 128^2 of energy, and the
+    /// transform keeps it. At quality 100, where every quantiser is 1, that
+    /// buys the most bits when all 64 coefficients reach 128: 18 bits each in
+    /// the standard luma table, 1,153 with the rounding, and no mix of larger,
+    /// smaller or zero ones buys more. A DC difference adds at most 20: 1,173
+    /// bits, 147 bytes. Stuffing at worst follows every byte with a zero.
+    const BLOCK_BYTES: usize = 2 * 148;
+
+    /// A buffer this large always holds the JPEG of a `geometry` frame at any
+    /// quality: every block at its worst, and room for the headers.
+    ///
+    /// That is noise at quality 100, some 14 bytes a pixel in colour. A camera
+    /// picture stays under one or two; where memory is short, give
+    /// [`encode_packed`] what there is and take its `BufferTooSmall` as the
+    /// answer for a picture that does not fit.
     #[must_use]
     pub fn max_bytes(geometry: &Geometry) -> usize {
-        (geometry.width as usize)
-            .saturating_mul(geometry.height as usize)
-            .saturating_mul(3)
-            .saturating_add(4096)
+        let blocks = |side: usize| {
+            (geometry.width as usize)
+                .div_ceil(side)
+                .saturating_mul((geometry.height as usize).div_ceil(side))
+        };
+        let blocks = if geometry.format == PixelFormat::Gray8 {
+            blocks(16).saturating_mul(4)
+        } else {
+            // three blocks for every 8x8 from quality 90, six for every
+            // 16x16 below it: a thin picture has more of the second
+            blocks(8)
+                .saturating_mul(3)
+                .max(blocks(16).saturating_mul(6))
+        };
+        blocks.saturating_mul(BLOCK_BYTES).saturating_add(4096)
     }
 
     /// Encode packed `data` of `geometry` at `quality` (1–100) into `out`;
@@ -284,17 +312,31 @@ pub mod encode {
                 Encoder::new(&mut writer, quality).encode_image(image)
             }
             PixelFormat::Rgb888 => {
-                Encoder::new(&mut writer, quality).encode(data, w, h, ColorType::Rgb)
+                Encoder::new(&mut writer, quality).encode_image(RgbRows::<3, 0> {
+                    data,
+                    width: w,
+                    height: h,
+                })
             }
             PixelFormat::Bgr888 => {
-                Encoder::new(&mut writer, quality).encode(data, w, h, ColorType::Bgr)
+                Encoder::new(&mut writer, quality).encode_image(RgbRows::<3, 2> {
+                    data,
+                    width: w,
+                    height: h,
+                })
             }
             PixelFormat::Rgba8888 => {
-                Encoder::new(&mut writer, quality).encode(data, w, h, ColorType::Rgba)
+                Encoder::new(&mut writer, quality).encode_image(RgbRows::<4, 0> {
+                    data,
+                    width: w,
+                    height: h,
+                })
             }
-            PixelFormat::Gray8 => {
-                Encoder::new(&mut writer, quality).encode(data, w, h, ColorType::Luma)
-            }
+            PixelFormat::Gray8 => Encoder::new(&mut writer, quality).encode_image(GrayRows {
+                data,
+                width: w,
+                height: h,
+            }),
             _ => return Err(Error::Unsupported),
         };
         match result {
@@ -374,6 +416,41 @@ pub mod encode {
                 count += 1;
             }
             assert!(err / count < 8, "mean luma error {}", err / count);
+        }
+
+        /// Noise at the top quality, in every format and at sizes that leave
+        /// blocks half empty: the most bytes there are to write.
+        #[test]
+        fn max_bytes_holds_the_worst_picture() {
+            let mut x = 0x2545_F491_4F6C_DD1Du64;
+            let mut next = || {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                (x >> 32) as u8
+            };
+            let formats = [
+                PixelFormat::Yuyv422,
+                PixelFormat::Rgb888,
+                PixelFormat::Bgr888,
+                PixelFormat::Rgba8888,
+                PixelFormat::Gray8,
+            ];
+            for format in formats {
+                for (w, h) in [(160, 120), (2, 4000), (18, 17), (2, 1)] {
+                    let g = Geometry::new(w, h, format).unwrap();
+                    let len = g.byte_len().unwrap();
+                    let noise: Vec<u8> = (0..len).map(|_| next()).collect();
+                    let hard: Vec<u8> = noise.iter().map(|b| 0u8.wrapping_sub(b & 1)).collect();
+                    let mut out = vec![0u8; max_bytes(&g)];
+                    for data in [&noise, &hard] {
+                        for quality in [1, 80, 89, 90, 95, 100] {
+                            let n = encode_packed(g, data, quality, &mut out);
+                            assert!(n.is_ok(), "{format:?} {w}x{h} q{quality}: {n:?}");
+                        }
+                    }
+                }
+            }
         }
 
         #[test]

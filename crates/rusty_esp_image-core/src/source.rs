@@ -82,6 +82,13 @@ fn encode_pixel(colour: [u8; 3], bpp: usize, dst: &mut [u8; 3]) {
     }
 }
 
+/// `run` filled with copies of one packed pixel.
+fn fill_run<const N: usize>(run: &mut [u8], pixel: [u8; N]) {
+    for px in run.chunks_exact_mut(N) {
+        px.copy_from_slice(&pixel);
+    }
+}
+
 impl ImageSource for TestPattern {
     fn geometry(&self) -> Geometry {
         self.geometry
@@ -113,41 +120,40 @@ impl ImageSource for TestPattern {
             let marker_y = (self.sequence % h) as usize;
             let buf = &mut out[..row * h as usize];
 
-            // One pixel of the marker colour, then a row of it.
-            let mut solid = [0u8; 3];
-            encode_pixel([0xFF, 0xFF, 0xFF], bpp, &mut solid);
-            for px in buf[marker_y * row..(marker_y + 1) * row].chunks_exact_mut(bpp) {
-                px.copy_from_slice(&solid[..bpp]);
+            // One bars row, then copied over the frame, the finished part
+            // doubling each time: a dozen block copies, not one per row. The
+            // bar index is `floor(x * 7 / w)`, so bar `b` starts at
+            // `ceil(b * w / 7)`: seven solid runs, each with its colour
+            // encoded once.
+            {
+                let mut rest = &mut buf[..row];
+                let mut from = 0;
+                for (b, &colour) in (1..).zip(&Self::BARS) {
+                    // ceil(b * w / 7), without the product overflowing
+                    let to = b * (w / 7) + (b * (w % 7)).div_ceil(7);
+                    let len = (to - from) as usize * bpp;
+                    let (run, tail) = core::mem::take(&mut rest).split_at_mut(len);
+                    (rest, from) = (tail, to);
+                    let mut p = [0u8; 3];
+                    encode_pixel(colour, bpp, &mut p);
+                    match bpp {
+                        1 => run.fill(p[0]),
+                        2 => fill_run(run, [p[0], p[1]]),
+                        _ => fill_run(run, p),
+                    }
+                }
+            }
+            let mut done = row;
+            while done < buf.len() {
+                let (from, to) = buf.split_at_mut(done);
+                let n = done.min(to.len());
+                to[..n].copy_from_slice(&from[..n]);
+                done += n;
             }
 
-            // One bars row, built where a bars row belongs, then copied. The
-            // bar index is `floor(x * 7 / w)` and `x` steps by one, so the
-            // REMAINDER walks instead of a division running per pixel.
-            let bars_at = if marker_y != 0 {
-                0
-            } else if h > 1 {
-                1
-            } else {
-                usize::MAX
-            };
-            if bars_at != usize::MAX {
-                let (mut bar, mut acc) = (0usize, 0u32);
-                for px in buf[bars_at * row..(bars_at + 1) * row].chunks_exact_mut(bpp) {
-                    let mut p = [0u8; 3];
-                    encode_pixel(Self::BARS[bar.min(6)], bpp, &mut p);
-                    px.copy_from_slice(&p[..bpp]);
-                    acc += 7;
-                    while acc >= w {
-                        acc -= w;
-                        bar += 1;
-                    }
-                }
-                for y in 0..h as usize {
-                    if y != marker_y && y != bars_at {
-                        buf.copy_within(bars_at * row..(bars_at + 1) * row, y * row);
-                    }
-                }
-            }
+            // White is all ones in every format this source has, so the
+            // marker row is a fill, over the bars that were there.
+            buf[marker_y * row..(marker_y + 1) * row].fill(0xFF);
         }
         let frame = Frame::packed(self.geometry, self.timestamp, self.sequence, &out[..needed])?;
         self.sequence = self.sequence.wrapping_add(1);
@@ -184,6 +190,49 @@ mod tests {
         assert_eq!(&bb[..3], &[0xFF, 0xFF, 0xFF], "marker row of frame 0");
         // frame 1 (in `ba`): the marker moved to row 1
         assert_eq!(&ba[row1..row1 + 3], &[0xFF, 0xFF, 0xFF]);
+    }
+
+    /// The definition, a pixel at a time: the marker row white, else bar
+    /// `floor(x * 7 / w)`.
+    fn per_pixel(g: Geometry, sequence: u32, buf: &mut [u8]) {
+        let bpp = g.byte_len().unwrap() / (g.width * g.height) as usize;
+        for (i, px) in buf.chunks_exact_mut(bpp).enumerate() {
+            let (x, y) = (i as u32 % g.width, i as u32 / g.width);
+            let colour = if y == sequence % g.height {
+                [0xFF; 3]
+            } else {
+                TestPattern::BARS[(u64::from(x) * 7 / u64::from(g.width)) as usize]
+            };
+            let mut p = [0u8; 3];
+            encode_pixel(colour, bpp, &mut p);
+            px.copy_from_slice(&p[..bpp]);
+        }
+    }
+
+    #[test]
+    fn the_frame_is_its_definition_at_every_width_and_height() {
+        let (mut got, mut want) = ([0u8; 6000], [0u8; 6000]);
+        for format in [PixelFormat::Gray8, PixelFormat::Rgb565, PixelFormat::Rgb888] {
+            for (w, h) in (1..=80).flat_map(|w| [(w, 1), (w, 2), (w, 5)]).chain([
+                (1, 40),
+                (3, 33),
+                (6, 64),
+                (320, 4),
+                (641, 3),
+            ]) {
+                let g = Geometry::new(w, h, format).unwrap();
+                let n = g.byte_len().unwrap();
+                let mut source = TestPattern::new(g, 30).unwrap();
+                for sequence in 0..=h.min(6) {
+                    got.fill(0x5A);
+                    want.fill(0x5A);
+                    source.grab(&mut got).unwrap();
+                    per_pixel(g, sequence, &mut want[..n]);
+                    // the bytes past the frame stay the caller's
+                    assert_eq!(got, want, "{format:?} {w}x{h} frame {sequence}");
+                }
+            }
+        }
     }
 
     #[test]

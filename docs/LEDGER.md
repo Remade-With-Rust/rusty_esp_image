@@ -178,3 +178,125 @@ Sequence numbers 10, 11, 12 are consecutive: no drops between them.
 Frame rate over Wi-Fi, which is V1's row and needs an access point this bench
 does not have. The number above is what the camera can produce, and it is the
 ceiling any transport works under.
+
+## Instruction counts: the cutter, the coded rows and the camera engine (host, 2026-12-26, revised 12-30)
+
+One bench source, two exact counters: RV32IMAC instructions (the C6's ISA, in
+an emulator) and x86-64 under callgrind, fat LTO, inside a marked region;
+fixtures are built outside it, and an FNV of every output plus the work counts
+is printed as the anchor and never moved. The DVP camera is an ESP32-S3 part,
+whose compiler the counter does not run: RV32 stands in for it. Nothing here
+is a time, and nothing ran on a board. Camera firmwares are built at `s`; the
+sketch host is x86-64 at 3.
+
+| instrument (main -> here) | s | z | 3 |
+|---|---:|---:|---:|
+| cutter: six QVGA pictures of 4 KB, zero padding, RV32 | 254,174 -> 91,749 | 260,601 -> 101,313 | 253,643 -> 90,859 |
+| cutter: three VGA pictures of 32 KB | 610,231 -> 217,766 | 624,273 -> 231,937 | 607,133 -> 216,267 |
+| cutter: small random pieces, `FF` padding, restarts, slot too small | 777,248 -> 443,256 | 790,551 -> 528,814 | 770,237 -> 449,206 |
+| cutter: three QVGA pictures of 15 KB | 463,522 -> 146,148 | 473,878 -> 153,583 | 463,133 -> 145,262 |
+| cutter: QVGA pictures that start off a word boundary of the ring | 332,156 -> 219,578 | 341,310 -> 239,890 | 330,060 -> 218,408 |
+| camera task: poll every 2 ms, 40 pictures (`dvp.rs` over a model of the HAL) | 1,193,586 -> 515,953 | 1,213,365 -> 575,554 | 1,180,915 -> 504,705 |
+| JPEG of YUYV and Gray8 | 26,025,539 -> 25,352,164 | 30,439,671 -> 29,615,367 | 23,485,124 -> 22,893,336 |
+| JPEG of RGB, three qualities | 26,320,454 -> 24,698,672 | 33,713,019 -> 33,146,312 | 23,658,110 -> 22,506,139 |
+| start of both sensors, bus model included | 69,862 -> 39,924 | 97,073 -> 72,598 | 62,009 -> 40,557 |
+
+x86-64 at 3, main -> here: the cutter 167,717 -> 90,502, 364,283 -> 220,947,
+466,972 -> 400,498 and 300,730 -> 144,747 (same order as above); the pattern
+alone 2,153,288 -> 910,110; the pattern coded through this crate 17,604,902 ->
+16,427,682; JPEG of YUYV and Gray8 16,809,089 -> 16,056,296; of RGB 16,687,088
+-> 15,842,329; the start of both sensors 62,650 -> 39,652.
+
+Going the wrong way, step by step (RV32 at `s` unless said; every row above is
+still below main):
+
+- Pictures that start off a word boundary: the one-pass copy cost them 7 %, its
+  head 0.1 to 0.4 % and the padding test 0.9 %. The cutter now asks about the
+  alignment before it copies: -4 % for them, up to +2.1 % for the aligned
+  pictures an OV3660 sends in its 6,144-byte blocks.
+- Small smooth pictures (2.4 KB, the camera engine's fixtures): the sleeping
+  walk cost them 0.7 to 1.6 %, the stuffed pair inside the word loop 2.2 to
+  3.9 % (3 % at level 3).
+- The word loop by itself, before stuffed pairs stayed in it: QVGA +3 to +4 %
+  at `z` and up to +5.7 % at 3.
+- Padding in sixteens costs the stream with `FF` padding 0.6 to 1.0 %.
+- The panic fix for a slot under two bytes: 0 to +0.3 % at `s`, not the "within
+  135 instructions" its commit says.
+- x86-64 at 3 (no x86-64 product runs the cutter): the first two cutter steps
+  alone cost 10 to 15 %; the later ones more than pay it back.
+- The page that polls every 1 ms paid 0.06 % at 3 for the clock change.
+
+Wins by vein, each its own commit with its own counts:
+
+- **Searching a byte at a time.** `FF` is looked for a word at a time; padding,
+  which is zeros, sixteen bytes at a time.
+- **Reading a run twice.** The run is stored as it is searched; its head and its
+  last clean word are too.
+- **Steps that change nothing.** A stuffed `FF 00` is one step of the cutter;
+  the end-of-image walk sleeps through entropy-coded data; a word whose `FF`s
+  are all stuffed is stored like any other and does not leave the word loop.
+- **The camera engine's own overhead.** A poll does not call `start`; a grab
+  reads the clock twice less (the timestamp is the reading taken a few
+  instructions earlier).
+- **What a hot path keeps in registers.** The word loop is a function of its
+  own; a poll does not set up the frame a restart needs.
+- One win alone: the bars of `TestPattern` as runs, -0.26 % of the sketch
+  host's coded frame.
+
+Kept, and not counted as wins:
+
+- The sensor start: a register write builds its bytes once (69,862 -> 43,669),
+  a table is written in one frame (-> 39,924). Those counts are over a bus that
+  only hashes its bytes. On the chip each write waits for the I2C driver: an
+  OV3660 start took 235 ms at 400 kHz; at 240 MHz the 13,605 and 2,220
+  instructions saved are about 0.02 % and 0.004 % of that.
+- `TestPattern` doubling itself down the frame: -26 % of the pattern alone,
+  -0.09 % of a coded frame.
+- The encoder's rows (a Gray8 row handed over whole; RGB to Y'CbCr in four
+  products, checked for all 2^24 colours). They are 3 to 6 % of a coded frame,
+  but only `encode_packed` and `encode_frame` have them, and their one caller,
+  `rusty_esp_video-core`'s JPEG stage, runs in no firmware today. The sketch
+  host calls the encoder directly and gains nothing from them.
+
+### Bugs
+
+- `Cutter::feed` panicked on a slot under two bytes. Fixed; test seen to panic.
+- `ops::crop` of YUYV from an odd `x` swapped Cb and Cr and said `Ok`. Fixed to
+  `InvalidGeometry`; test seen to fail.
+- **Fixed 2026-12-30:** `jpeg::encode::max_bytes` said it always holds the
+  JPEG. It did not: noise at quality 100 took 364,407 bytes (RGB888) and 393,478 (YUYV) of a
+  QVGA frame against its 234,496, YUYV already 241,379 at quality 95, and a
+  1x4000 picture passes it at quality 80. The encoder then answers
+  `BufferTooSmall { needed }` with the size the caller already gave. It is now
+  the coder's own bound for each block, so a caller that sizes a buffer with it
+  allocates more than before. Test `max_bytes_holds_the_worst_picture`.
+- **Fixed 2026-12-30:** the `jpeg` feature needs Rust 1.87 (`rusty_jpeg` says
+  so) and the crate declared 1.85; it declares 1.87.
+- **Fixed 2026-12-30:** `pie-s3` did not build for the ESP32-S3: the copy of a
+  run called `rusty_esp_dsp-esp`'s `copy_until_ff`, which no release has. The
+  copy is now `scan::copy_past_stuffed` on every target. The padding search
+  stays behind `skip_no_ff` in such a build.
+
+### Tried and not taken
+
+- One clock reading for the whole piece in `grab` (stall watches and
+  timestamp): camera task +0.2 % at `s`, awkward +1.9 %.
+- The stall test in microseconds, to save a 64-bit division: 0 at every level;
+  the compiler had done it.
+- Skipping the chroma of odd rows and columns at 4:2:0: wrong. The encoder
+  averages each 2x2 box, it does not pick a sample.
+- `FrameSize::from_dimensions` as a match: -106 instructions a camera start
+  (0.24 % at `s`); not worth a second copy of the size table.
+- The slot fix as an early `continue`: +1.0 % of the camera task at `s`.
+- The alignment asked through the two word views, one test instead of two: up
+  to 5 % worse than asking the pointers (VGA 291,114 -> 301,753).
+- The word loop one word a trip with stuffed pairs in it: VGA 302,221 against
+  228,347 in fours.
+- RGB to Y'CbCr in lanes the compiler can vectorise: x86-64 at 3 -2.9 % and
+  -3.8 %, but x86-64 at `s` +14.3 % and +17.6 % and RV32 +0.5 to +0.65 %.
+  Out of line it was slower than the scalar form at 3 as well.
+- `FF` tested in sixteen bytes a trip: 111,341 -> 220,179 at `s` (QVGA); the
+  wider loop is worth 1.5 % only on VGA at 3. Padding in 32-byte steps on top
+  of it: -0.9 % on QVGA, +1.3 % where the padding is `FF`.
+- Letting the end-of-image walk wait for the next header marker: +0.05 to
+  +0.2 %; the test costs what the walk did.

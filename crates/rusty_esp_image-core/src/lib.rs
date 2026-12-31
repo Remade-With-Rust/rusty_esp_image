@@ -24,11 +24,15 @@
 #[cfg(feature = "alloc")]
 extern crate alloc;
 
+#[cfg(feature = "jpeg")]
+mod coded_rows;
 pub mod cut;
 pub mod driver;
 pub mod jpeg;
 pub mod ops;
 pub mod pool;
+// the portable half; under `pie-s3` only its search has a vector twin
+mod scan;
 pub mod sccb;
 pub mod sensor;
 pub mod source;

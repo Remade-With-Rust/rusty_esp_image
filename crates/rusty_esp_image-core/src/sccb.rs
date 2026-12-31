@@ -47,21 +47,31 @@ impl<I: I2c> Sccb<I> {
         self.i2c
     }
 
-    fn addr_bytes(&self, reg: u16) -> ([u8; 2], usize) {
+    /// Where the address starts in a register's big-endian bytes.
+    #[inline(always)]
+    fn addr_from(&self) -> usize {
         match self.width {
-            RegWidth::U8 => ([reg as u8, 0], 1),
-            RegWidth::U16 => (reg.to_be_bytes(), 2),
+            RegWidth::U8 => 1,
+            RegWidth::U16 => 0,
         }
     }
 
     /// Write one register.
     pub fn write(&mut self, reg: u16, value: u8) -> Result<()> {
-        let (a, n) = self.addr_bytes(reg);
-        let mut buf = [0u8; 3];
-        buf[..n].copy_from_slice(&a[..n]);
-        buf[n] = value;
+        self.put(reg, value)
+    }
+
+    /// The body of [`Sccb::write`], for the loops over a register table: a
+    /// sensor's tables are hundreds of writes, and at opt-level `s` each was
+    /// a call with its own frame.
+    #[inline(always)]
+    pub(crate) fn put(&mut self, reg: u16, value: u8) -> Result<()> {
+        // the transaction ends the same buffer in both widths; an 8-bit
+        // address is the 16-bit one without its first byte
+        let [hi, lo] = reg.to_be_bytes();
+        let buf = [hi, lo, value];
         self.i2c
-            .write(self.addr, &buf[..=n])
+            .write(self.addr, &buf[self.addr_from()..])
             .map_err(|_| Error::Hardware)
     }
 
@@ -72,9 +82,8 @@ impl<I: I2c> Sccb<I> {
 
     /// Read one register (write the address, then read one byte).
     pub fn read(&mut self, reg: u16) -> Result<u8> {
-        let (a, n) = self.addr_bytes(reg);
         self.i2c
-            .write(self.addr, &a[..n])
+            .write(self.addr, &reg.to_be_bytes()[self.addr_from()..])
             .map_err(|_| Error::Hardware)?;
         let mut v = [0u8; 1];
         self.i2c
@@ -91,7 +100,7 @@ impl<I: I2c> Sccb<I> {
         for op in table {
             match *op {
                 RegOp::Write { addr, value } => {
-                    self.write(addr, value)?;
+                    self.put(addr, value)?;
                     written += 1;
                 }
                 RegOp::DelayMs(ms) => delay_ms(ms),

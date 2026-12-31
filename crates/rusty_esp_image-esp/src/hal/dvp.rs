@@ -209,20 +209,41 @@ impl<'d> DvpCamera<'d> {
     /// with a stopped ring. So the stall is noticed here too, and the
     /// stream restarted and counted, as `grab` does.
     pub fn available_bytes(&mut self) -> usize {
-        if self.start().is_err() {
-            return 0;
-        }
-        let available = self.running.as_mut().map_or(0, |t| t.available_bytes());
+        // running is what every poll but one finds
+        let Some(transfer) = self.running.as_mut() else {
+            return self.start_then_ask();
+        };
+        let available = transfer.available_bytes();
         if available > self.last_available {
             self.quiet_since = Instant::now();
         } else if self.quiet_since.elapsed().as_millis() > STALL_MS {
-            let _ = self.restart();
-            self.quiet_since = Instant::now();
-            self.last_available = 0;
-            return 0;
+            return self.stalled();
         }
         self.last_available = available;
         available
+    }
+
+    /// [`DvpCamera::available_bytes`] of a stream that is not running. Out of
+    /// line, as `stalled` is: what these two need saved across their calls is
+    /// not for every poll to save.
+    #[cold]
+    #[inline(never)]
+    fn start_then_ask(&mut self) -> usize {
+        if self.start().is_err() {
+            return 0;
+        }
+        self.available_bytes()
+    }
+
+    /// [`DvpCamera::available_bytes`] of a stream that has gone quiet: a new
+    /// stream, and nothing in it yet.
+    #[cold]
+    #[inline(never)]
+    fn stalled(&mut self) -> usize {
+        let _ = self.restart();
+        self.quiet_since = Instant::now();
+        self.last_available = 0;
+        0
     }
 
     /// Stop the stream and give the camera and the ring back.
@@ -244,7 +265,7 @@ impl ImageSource for DvpCamera<'_> {
         self.start()?;
         let timeout_ms = self.timeout_ms;
         let started = Instant::now();
-        let mut quiet_since = Instant::now();
+        let mut quiet_since = started;
         let mut restarted = false;
         let mut cutter = Cutter::new();
         loop {
@@ -288,7 +309,7 @@ impl ImageSource for DvpCamera<'_> {
                 self.last_span = n;
                 let seq = self.sequence;
                 self.sequence = self.sequence.wrapping_add(1);
-                let micros = Micros(Instant::now().duration_since_epoch().as_micros());
+                let micros = Micros(self.quiet_since.duration_since_epoch().as_micros());
                 return Frame::packed(self.geometry, micros, seq, &out[..n]);
             }
         }
